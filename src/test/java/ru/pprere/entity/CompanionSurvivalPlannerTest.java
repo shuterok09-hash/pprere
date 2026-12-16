@@ -26,7 +26,7 @@ class CompanionSurvivalPlannerTest {
     @Test
     void gathersCobblestoneAfterGettingWoodenPickaxe() {
         var plan = CompanionSurvivalPlanner.choose(
-                new CompanionSurvivalPlanner.Snapshot(0, 0, 0, 2, true, false));
+                new CompanionSurvivalPlanner.Snapshot(0, 0, 2, 2, true, false));
 
         assertEquals(CompanionSurvivalPlanner.ResourceTarget.STONE, plan.target());
         assertEquals("Перейти к железному веку", plan.longTermGoal());
