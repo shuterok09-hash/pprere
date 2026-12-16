@@ -56,6 +56,7 @@ public final class TeammateCommands {
                 0.0F
         );
         teammate.setOwnerUUID(player.getUUID());
+        teammate.setHomePosition(player.blockPosition());
         teammate.setCustomName(Component.literal("Teammate · Lv. 1"));
         teammate.setCustomNameVisible(true);
         teammate.setPersistenceRequired();
