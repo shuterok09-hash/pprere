@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "pprere-testmod",
+  "version": "1.0.0",
+  "name": "PPRERE Game Tests",
+  "environment": "*",
+  "entrypoints": {
+    "fabric-gametest": [
+      "ru.pprere.gametest.TeammateGameTests"
+    ]
+  }
+}

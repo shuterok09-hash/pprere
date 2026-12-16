@@ -59,6 +59,18 @@ jar {
     }
 }
 
+
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = "pprere-testmod"
+        enableGameTests = true
+        enableClientGameTests = false
+        eula = true
+    }
+}
+
+
 publishing {
     publications {
         create("mavenJava", MavenPublication) {
