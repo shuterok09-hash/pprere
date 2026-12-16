@@ -178,7 +178,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         boolean attacksTeammate = this.getLastHurtByMob() == target;
 
         if (target instanceof Mob mob) {
-            attacksOwner |= mob.getTarget() == owner;
+            attacksOwner |= owner != null && mob.getTarget() == owner;
             attacksTeammate |= mob.getTarget() == this;
         }
 
