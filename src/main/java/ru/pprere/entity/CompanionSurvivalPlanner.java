@@ -51,6 +51,14 @@ public final class CompanionSurvivalPlanner {
         }
 
         if (!inventory.stonePickaxe()) {
+            if (inventory.sticks() < 2 && inventory.oakPlanks() < 2) {
+                return new Plan("Перейти к железному веку",
+                        "Собираю древесину для новых палок", ResourceTarget.OAK_LOG);
+            }
+            if (inventory.sticks() < 2 && inventory.oakPlanks() >= 2) {
+                return new Plan("Перейти к железному веку",
+                        "Готовлю палки для каменной кирки", ResourceTarget.NONE);
+            }
             if (inventory.cobblestone() < 3) {
                 return new Plan("Перейти к железному веку",
                         "Добываю камень для улучшения кирки", ResourceTarget.STONE);
