@@ -19,7 +19,15 @@ The companion's decisions run on the server through Minecraft's entity AI and Sm
 
 ### Stage 2 — Team combat
 
-Planned: coordinated focus fire, threat hand-offs, cover and spacing, safer retreat behaviour, more deliberate defensive and offensive decisions, and a distinct teammate presentation.
+- The companion prioritises enemies that are currently attacking the owner.
+- The companion recognises the hostile target the owner has most recently hit and helps finish that fight.
+- `/teammate focus` explicitly tells every nearby owned companion to focus the owner's current hostile target.
+- Multiple companions belonging to the same owner converge on the same player-selected target.
+- Combat approach speed adapts to the current order; close-range strafing uses a tighter distance suited to a melee teammate.
+- Melee attacks use a shorter, slightly varied cooldown to avoid a rigid attack rhythm.
+- Player targets are only eligible when the owner has actively engaged them, while allied targets are excluded.
+
+The combat system uses server-side target memory and SmartBrainLib behaviours. It does not claim to be a full human-level PvP bot; timing, terrain use, defensive reactions, and balance still need in-game testing during Stage 4.
 
 ### Stage 3 — Shared survival and progression
 
@@ -35,6 +43,7 @@ Test the complete gameplay loop in a real world or server, collect logs and repr
 - /teammate follow — follow and engage nearby hostile mobs.
 - /teammate guard — stay with you and prioritise enemies targeting you.
 - /teammate stay — hold the current area and defend it.
+- /teammate focus — help finish the hostile target you most recently hit.
 - /teammate status — show order, health, and current target.
 
 ## Build
