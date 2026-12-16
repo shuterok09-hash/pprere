@@ -28,8 +28,9 @@ public final class TeammateCommands {
     private static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("teammate")
                 .then(Commands.literal("spawn").executes(context -> spawn(context.getSource())))
-                .then(Commands.literal("follow").executes(context -> setFollowing(context.getSource(), true)))
-                .then(Commands.literal("stay").executes(context -> setFollowing(context.getSource(), false)))
+                .then(Commands.literal("follow").executes(context -> setOrder(context.getSource(), TeammateEntity.Order.FOLLOW)))
+                .then(Commands.literal("guard").executes(context -> setOrder(context.getSource(), TeammateEntity.Order.GUARD)))
+                .then(Commands.literal("stay").executes(context -> setOrder(context.getSource(), TeammateEntity.Order.HOLD)))
                 .then(Commands.literal("status").executes(context -> status(context.getSource())))
         );
     }
@@ -39,14 +40,14 @@ public final class TeammateCommands {
         ServerLevel level = player.level();
 
         if (!ownedNearby(player).isEmpty()) {
-            source.sendSuccess(() -> Component.literal("У тебя уже есть напарник поблизости. Используй /teammate follow или /teammate stay."), false);
+            source.sendSuccess(() -> Component.literal("У тебя уже есть напарник поблизости. Используй /teammate follow, /teammate guard или /teammate stay."), false);
             return 0;
         }
 
         TeammateEntity teammate = new TeammateEntity(ModEntities.TEAMMATE, level);
         teammate.snapTo(player.getX() + 1.25D, player.getY(), player.getZ() + 1.25D, player.getYRot(), 0.0F);
         teammate.setOwnerUUID(player.getUUID());
-        teammate.setFollowing(true);
+        teammate.setOrder(TeammateEntity.Order.FOLLOW);
         teammate.setCustomName(Component.literal("Teammate"));
         teammate.setCustomNameVisible(true);
         teammate.setPersistenceRequired();
@@ -58,11 +59,12 @@ public final class TeammateCommands {
             return 0;
         }
 
-        source.sendSuccess(() -> Component.literal("Напарник создан. Команды: /teammate follow, /teammate stay, /teammate status."), false);
+        source.sendSuccess(() -> Component.literal("Напарник создан. Он прикрывает тебя и сам выбирает угрозы. Команды: /teammate follow, /teammate guard, /teammate stay, /teammate status."), false);
         return 1;
     }
 
-    private static int setFollowing(CommandSourceStack source, boolean following) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+    private static int setOrder(CommandSourceStack source, TeammateEntity.Order order)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
         List<TeammateEntity> teammates = ownedNearby(player);
 
@@ -71,10 +73,12 @@ public final class TeammateCommands {
             return 0;
         }
 
-        teammates.forEach(teammate -> teammate.setFollowing(following));
-        String message = following
-                ? "Напарник снова следует за тобой."
-                : "Напарник остаётся на месте и отбивается от врагов.";
+        teammates.forEach(teammate -> teammate.setOrder(order));
+        String message = switch (order) {
+            case FOLLOW -> "Напарник следует за тобой и вступает в бой с ближайшими угрозами.";
+            case GUARD -> "Режим охраны: напарник держится рядом и в первую очередь атакует врагов, нацелившихся на тебя.";
+            case HOLD -> "Напарник удерживает позицию и защищает ближайшую область.";
+        };
         source.sendSuccess(() -> Component.literal(message), false);
         return teammates.size();
     }
@@ -89,9 +93,16 @@ public final class TeammateCommands {
         }
 
         for (TeammateEntity teammate : teammates) {
-            String mode = teammate.isFollowing() ? "следует за тобой" : "стоит на месте";
+            String mode = switch (teammate.getOrder()) {
+                case FOLLOW -> "следует за тобой";
+                case GUARD -> "охраняет тебя";
+                case HOLD -> "удерживает позицию";
+            };
             String health = String.format("%.0f/%.0f HP", teammate.getHealth(), teammate.getMaxHealth());
-            source.sendSuccess(() -> Component.literal("Teammate: " + mode + " · " + health), false);
+            String target = teammate.getTarget() == null
+                    ? "цель: нет"
+                    : "цель: " + teammate.getTarget().getDisplayName().getString();
+            source.sendSuccess(() -> Component.literal("Teammate: " + mode + " · " + health + " · " + target), false);
         }
 
         return teammates.size();
