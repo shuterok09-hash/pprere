@@ -36,7 +36,7 @@ public final class TeammateCommands {
 
     private static int spawn(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         ServerPlayer player = source.getPlayerOrException();
-        ServerLevel level = player.serverLevel();
+        ServerLevel level = player.level();
 
         if (!ownedNearby(player).isEmpty()) {
             source.sendSuccess(() -> Component.literal("У тебя уже есть напарник поблизости. Используй /teammate follow или /teammate stay."), false);
@@ -44,7 +44,7 @@ public final class TeammateCommands {
         }
 
         TeammateEntity teammate = new TeammateEntity(ModEntities.TEAMMATE, level);
-        teammate.moveTo(player.getX() + 1.25D, player.getY(), player.getZ() + 1.25D, player.getYRot(), 0.0F);
+        teammate.snapTo(player.getX() + 1.25D, player.getY(), player.getZ() + 1.25D, player.getYRot(), 0.0F);
         teammate.setOwnerUUID(player.getUUID());
         teammate.setFollowing(true);
         teammate.setCustomName(Component.literal("Teammate"));
