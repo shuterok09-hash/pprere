@@ -1,5 +1,6 @@
 package ru.pprere.entity;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -17,8 +18,12 @@ import net.minecraft.world.entity.ai.memory.WalkTarget;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.skeleton.Skeleton;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import net.tslat.smartbrainlib.api.SmartBrainOwner;
@@ -67,6 +72,12 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
     // Transient reference used to recognise a kill after the target disappears.
     private LivingEntity observedTarget;
 
+    // Autonomous survival loop. The owner inventory is the shared team inventory.
+    private BlockPos miningTarget;
+    private int miningProgress;
+    private String shortTermGoal = "Следую за тобой";
+    private String longTermGoal = "Освоить каменные инструменты";
+
     public TeammateEntity(EntityType<? extends TeammateEntity> entityType, Level level) {
         super(entityType, level);
     }
@@ -105,6 +116,14 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return this.visitedBiomes.size();
     }
 
+    public String getShortTermGoal() {
+        return this.shortTermGoal;
+    }
+
+    public String getLongTermGoal() {
+        return this.longTermGoal;
+    }
+
     @Override
     public EntityReference<LivingEntity> getOwnerReference() {
         return this.ownerUuid == null ? null : EntityReference.of(this.ownerUuid);
@@ -116,6 +135,10 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
 
         // These decisions are automatic. No player-issued follow/guard/focus modes are needed.
         updateCombatProgression();
+
+        if (this.tickCount % 20 == 0) {
+            updateAutonomousSurvival(level);
+        }
 
         if (this.tickCount % 10 == 0) {
             selectTacticalTarget();
@@ -231,7 +254,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
      * owner intentionally dropped.
      */
     private void collectAndShareNearbyLoot(ServerLevel level) {
-        if (BrainUtil.getTargetOfEntity(this) != null) {
+        if (BrainUtil.getTargetOfEntity(this) != null || this.miningTarget != null) {
             return;
         }
 
@@ -283,6 +306,292 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                 MemoryModuleType.WALK_TARGET,
                 new WalkTarget(nearestItem, 1.12F, 1)
         );
+    }
+
+    /**
+     * Chooses and executes one small survival task at a time. Mining is deliberately
+     * limited to nearby oak logs and stone; blocks close to the owner are protected.
+     * Drops are picked up by the existing loot-sharing routine and enter the shared
+     * player inventory, which is also the source for automatic crafting.
+     */
+    private void updateAutonomousSurvival(ServerLevel level) {
+        if (!(getOwner() instanceof ServerPlayer owner)
+                || !owner.isAlive()
+                || owner.level() != level
+                || this.distanceToSqr(owner) > 20.0D * 20.0D) {
+            clearMiningTask();
+            return;
+        }
+
+        if (BrainUtil.getTargetOfEntity(this) != null) {
+            ensureCombatWeapon();
+            clearMiningTask();
+            return;
+        }
+
+        craftAvailableTools(owner);
+
+        CompanionSurvivalPlanner.Plan plan = CompanionSurvivalPlanner.choose(
+                new CompanionSurvivalPlanner.Snapshot(
+                        countItem(owner, Items.OAK_LOG),
+                        countItem(owner, Items.OAK_PLANKS),
+                        countItem(owner, Items.STICK),
+                        countItem(owner, Items.COBBLESTONE),
+                        hasTool(owner, Items.WOODEN_PICKAXE),
+                        hasTool(owner, Items.STONE_PICKAXE)
+                )
+        );
+        updateGoalText(owner, plan);
+
+        if (plan.target() == CompanionSurvivalPlanner.ResourceTarget.NONE) {
+            clearMiningTask();
+            return;
+        }
+
+        Item requiredTool = plan.target() == CompanionSurvivalPlanner.ResourceTarget.STONE
+                ? (hasTool(owner, Items.STONE_PICKAXE) ? Items.STONE_PICKAXE : Items.WOODEN_PICKAXE)
+                : null;
+        if (requiredTool != null) {
+            if (!hasTool(owner, requiredTool)) {
+                clearMiningTask();
+                return;
+            }
+            equipMiningTool(owner, requiredTool);
+        }
+
+        if (this.miningTarget == null || !isWantedResource(level, this.miningTarget, plan.target())) {
+            this.miningTarget = findNearestResource(level, owner, plan.target());
+            this.miningProgress = 0;
+        }
+
+        if (this.miningTarget == null) {
+            return;
+        }
+
+        double targetX = this.miningTarget.getX() + 0.5D;
+        double targetY = this.miningTarget.getY() + 0.5D;
+        double targetZ = this.miningTarget.getZ() + 0.5D;
+        double distance = this.distanceToSqr(targetX, targetY, targetZ);
+
+        if (distance > 6.25D) {
+            this.miningProgress = 0;
+            getNavigation().moveTo(targetX, targetY, targetZ, 0.95D);
+            return;
+        }
+
+        getNavigation().stop();
+        this.miningProgress++;
+        if (this.miningProgress >= 3) {
+            BlockPos completed = this.miningTarget;
+            this.miningTarget = null;
+            this.miningProgress = 0;
+            level.destroyBlock(completed, true, this);
+        }
+    }
+
+    private void updateGoalText(ServerPlayer owner, CompanionSurvivalPlanner.Plan plan) {
+        boolean changed = !this.shortTermGoal.equals(plan.shortTermGoal())
+                || !this.longTermGoal.equals(plan.longTermGoal());
+        this.shortTermGoal = plan.shortTermGoal();
+        this.longTermGoal = plan.longTermGoal();
+
+        if (changed) {
+            owner.sendSystemMessage(Component.literal("Напарник: " + this.shortTermGoal
+                    + " · Долгая цель: " + this.longTermGoal));
+        }
+    }
+
+    private void craftAvailableTools(ServerPlayer owner) {
+        // Turn harvested oak logs into planks, then sticks, without requiring commands.
+        if (countItem(owner, Items.OAK_LOG) > 0 && countItem(owner, Items.OAK_PLANKS) < 8) {
+            if (consumeItems(owner, Items.OAK_LOG, 1)) {
+                owner.getInventory().add(new ItemStack(Items.OAK_PLANKS, 4));
+            }
+        }
+
+        if (countItem(owner, Items.STICK) < 2 && countItem(owner, Items.OAK_PLANKS) >= 2) {
+            if (consumeItems(owner, Items.OAK_PLANKS, 2)) {
+                owner.getInventory().add(new ItemStack(Items.STICK, 4));
+            }
+        }
+
+        if (!hasTool(owner, Items.WOODEN_PICKAXE)
+                && !hasTool(owner, Items.STONE_PICKAXE)
+                && countItem(owner, Items.OAK_PLANKS) >= 3
+                && countItem(owner, Items.STICK) >= 2) {
+            if (consumeItems(owner, Items.OAK_PLANKS, 3)
+                    && consumeItems(owner, Items.STICK, 2)) {
+                equipMiningTool(owner, Items.WOODEN_PICKAXE);
+                owner.sendSystemMessage(Component.literal("Напарник скрафтил деревянную кирку."));
+            }
+        }
+
+        if (!hasTool(owner, Items.STONE_PICKAXE)
+                && hasTool(owner, Items.WOODEN_PICKAXE)
+                && countItem(owner, Items.COBBLESTONE) >= 3
+                && countItem(owner, Items.STICK) >= 2) {
+            if (consumeItems(owner, Items.COBBLESTONE, 3)
+                    && consumeItems(owner, Items.STICK, 2)) {
+                equipMiningTool(owner, Items.STONE_PICKAXE);
+                owner.sendSystemMessage(Component.literal("Напарник улучшил снаряжение до каменной кирки."));
+            }
+        }
+
+        // Bring a crafting table into the shared base inventory once the tools are ready.
+        if (countItem(owner, Items.CRAFTING_TABLE) == 0
+                && hasTool(owner, Items.WOODEN_PICKAXE)
+                && countItem(owner, Items.OAK_PLANKS) >= 4
+                && consumeItems(owner, Items.OAK_PLANKS, 4)) {
+            owner.getInventory().add(new ItemStack(Items.CRAFTING_TABLE));
+            owner.sendSystemMessage(Component.literal("Я сделал верстак — пригодится для нашей базы."));
+        }
+    }
+
+    private int countItem(ServerPlayer owner, Item item) {
+        int count = 0;
+        var inventory = owner.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack.is(item)) {
+                count += stack.getCount();
+            }
+        }
+        return count;
+    }
+
+    private boolean consumeItems(ServerPlayer owner, Item item, int amount) {
+        int remaining = amount;
+        var inventory = owner.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize() && remaining > 0; slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (!stack.is(item)) {
+                continue;
+            }
+
+            int consumed = Math.min(remaining, stack.getCount());
+            stack.shrink(consumed);
+            remaining -= consumed;
+        }
+        return remaining == 0;
+    }
+
+    private boolean hasTool(ServerPlayer owner, Item tool) {
+        return getMainHandItem().is(tool)
+                || getOffhandItem().is(tool)
+                || countItem(owner, tool) > 0;
+    }
+
+    private void equipMiningTool(ServerPlayer owner, Item tool) {
+        if (getMainHandItem().is(tool)) {
+            return;
+        }
+
+        if (getOffhandItem().is(tool)) {
+            ItemStack main = getMainHandItem().copy();
+            ItemStack off = getOffhandItem().copy();
+            setItemSlot(EquipmentSlot.MAINHAND, off);
+            setItemSlot(EquipmentSlot.OFFHAND, main);
+            return;
+        }
+
+        if (!consumeItems(owner, tool, 1)) {
+            return;
+        }
+
+        ItemStack current = getMainHandItem().copy();
+        if (isSword(current)) {
+            setItemSlot(EquipmentSlot.OFFHAND, current);
+        } else if (!current.isEmpty()) {
+            owner.getInventory().add(current);
+        }
+        setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(tool));
+    }
+
+    private void ensureCombatWeapon() {
+        if (isSword(getMainHandItem())) {
+            return;
+        }
+
+        if (isSword(getOffhandItem())) {
+            ItemStack main = getMainHandItem().copy();
+            ItemStack off = getOffhandItem().copy();
+            setItemSlot(EquipmentSlot.MAINHAND, off);
+            setItemSlot(EquipmentSlot.OFFHAND, main);
+        }
+    }
+
+    private boolean isSword(ItemStack stack) {
+        return stack.is(Items.WOODEN_SWORD)
+                || stack.is(Items.STONE_SWORD)
+                || stack.is(Items.IRON_SWORD)
+                || stack.is(Items.GOLDEN_SWORD)
+                || stack.is(Items.DIAMOND_SWORD)
+                || stack.is(Items.NETHERITE_SWORD);
+    }
+
+    private boolean isWantedResource(ServerLevel level, BlockPos pos,
+                                     CompanionSurvivalPlanner.ResourceTarget target) {
+        if (!level.hasChunkAt(pos)) {
+            return false;
+        }
+        var state = level.getBlockState(pos);
+        return switch (target) {
+            case OAK_LOG -> state.is(Blocks.OAK_LOG);
+            case STONE -> state.is(Blocks.STONE);
+            case NONE -> false;
+        };
+    }
+
+    private BlockPos findNearestResource(ServerLevel level, ServerPlayer owner,
+                                         CompanionSurvivalPlanner.ResourceTarget target) {
+        BlockPos origin = blockPosition();
+        BlockPos nearest = null;
+        double nearestDistance = Double.MAX_VALUE;
+
+        for (int dx = -10; dx <= 10; dx++) {
+            for (int dy = -4; dy <= 3; dy++) {
+                for (int dz = -10; dz <= 10; dz++) {
+                    BlockPos candidate = origin.offset(dx, dy, dz);
+                    if (!level.hasChunkAt(candidate)) {
+                        continue;
+                    }
+
+                    var state = level.getBlockState(candidate);
+                    boolean matches = switch (target) {
+                        case OAK_LOG -> state.is(Blocks.OAK_LOG);
+                        case STONE -> state.is(Blocks.STONE);
+                        case NONE -> false;
+                    };
+                    if (!matches || state.hasBlockEntity() || !state.getFluidState().isEmpty()) {
+                        continue;
+                    }
+
+                    double ownerDx = candidate.getX() + 0.5D - owner.getX();
+                    double ownerDy = candidate.getY() + 0.5D - owner.getY();
+                    double ownerDz = candidate.getZ() + 0.5D - owner.getZ();
+                    // Do not tear apart the player's immediate build area.
+                    if (ownerDx * ownerDx + ownerDy * ownerDy + ownerDz * ownerDz < 36.0D) {
+                        continue;
+                    }
+
+                    double dxToEntity = candidate.getX() + 0.5D - getX();
+                    double dyToEntity = candidate.getY() + 0.5D - getY();
+                    double dzToEntity = candidate.getZ() + 0.5D - getZ();
+                    double distance = dxToEntity * dxToEntity
+                            + dyToEntity * dyToEntity + dzToEntity * dzToEntity;
+                    if (distance < nearestDistance) {
+                        nearest = candidate;
+                        nearestDistance = distance;
+                    }
+                }
+            }
+        }
+        return nearest;
+    }
+
+    private void clearMiningTask() {
+        this.miningTarget = null;
+        this.miningProgress = 0;
     }
 
     private void selectTacticalTarget() {
@@ -450,6 +759,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         output.putInt("pprere_level", this.companionLevel);
         output.putInt("pprere_experience", this.companionExperience);
         output.putInt("pprere_kills", this.companionKills);
+        output.putString("pprere_short_term_goal", this.shortTermGoal);
+        output.putString("pprere_long_term_goal", this.longTermGoal);
         output.putString("pprere_visited_biomes", String.join(";", this.visitedBiomes));
     }
 
@@ -468,6 +779,10 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         this.companionLevel = Math.max(1, Math.min(MAX_LEVEL, input.getIntOr("pprere_level", 1)));
         this.companionExperience = Math.max(0, input.getIntOr("pprere_experience", 0));
         this.companionKills = Math.max(0, input.getIntOr("pprere_kills", 0));
+        this.shortTermGoal = input.getString("pprere_short_term_goal")
+                .orElse("Следую за тобой");
+        this.longTermGoal = input.getString("pprere_long_term_goal")
+                .orElse("Освоить каменные инструменты");
 
         input.getString("pprere_visited_biomes").ifPresent(value -> {
             if (!value.isBlank()) {
