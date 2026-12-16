@@ -208,7 +208,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
     private void rememberCurrentBiome(ServerLevel level) {
         String biomeId = level.getBiome(blockPosition())
                 .unwrapKey()
-                .map(key -> key.location().toString())
+                .map(Object::toString)
                 .orElse("");
 
         if (biomeId.isBlank() || !this.visitedBiomes.add(biomeId)) {
