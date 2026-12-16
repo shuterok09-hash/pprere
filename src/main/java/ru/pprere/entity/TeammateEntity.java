@@ -1,16 +1,23 @@
 package ru.pprere.entity;
 
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.OwnableEntity;
-import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.behavior.BehaviorControl;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
+import net.minecraft.world.entity.ai.memory.WalkTarget;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.skeleton.Skeleton;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -38,21 +45,27 @@ import net.tslat.smartbrainlib.api.core.sensor.vanilla.NearbyPlayersSensor;
 import net.tslat.smartbrainlib.util.BrainUtil;
 
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 public final class TeammateEntity extends Skeleton implements SmartBrainOwner<TeammateEntity>, OwnableEntity {
     private static final double TARGET_SCAN_RANGE = 32.0D;
-    private static final double HOLD_DEFENCE_RANGE_SQUARED = 144.0D;
-
-    public enum Order {
-        FOLLOW,
-        GUARD,
-        HOLD
-    }
+    private static final double LOOT_SCAN_RANGE = 10.0D;
+    private static final int MAX_REMEMBERED_BIOMES = 64;
+    private static final int MAX_LEVEL = 20;
 
     private UUID ownerUuid;
-    private Order order = Order.FOLLOW;
+
+    // Persistent personal progression. It grows through shared combat and exploration.
+    private int companionLevel = 1;
+    private int companionExperience;
+    private int companionKills;
+    private final Set<String> visitedBiomes = new LinkedHashSet<>();
+
+    // Transient reference used to recognise a kill after the target disappears.
+    private LivingEntity observedTarget;
 
     public TeammateEntity(EntityType<? extends TeammateEntity> entityType, Level level) {
         super(entityType, level);
@@ -65,7 +78,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
 
     @Override
     public void reassessWeaponGoal() {
-        // Keep the sword assigned by the spawn command instead of switching to a bow.
+        // The companion is a melee teammate; keep its assigned weapon instead of switching to a bow.
     }
 
     public void setOwnerUUID(UUID ownerUuid) {
@@ -76,59 +89,200 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return this.ownerUuid;
     }
 
+    public int getCompanionLevel() {
+        return this.companionLevel;
+    }
+
+    public int getCompanionExperience() {
+        return this.companionExperience;
+    }
+
+    public int getCompanionKills() {
+        return this.companionKills;
+    }
+
+    public int getRememberedBiomeCount() {
+        return this.visitedBiomes.size();
+    }
+
     @Override
     public EntityReference<LivingEntity> getOwnerReference() {
         return this.ownerUuid == null ? null : EntityReference.of(this.ownerUuid);
-    }
-
-    public Order getOrder() {
-        return this.order;
-    }
-
-    public void setOrder(Order order) {
-        this.order = order == null ? Order.FOLLOW : order;
-        this.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
-
-        if (this.order == Order.HOLD) {
-            this.getNavigation().stop();
-        }
-    }
-
-    public boolean isFollowing() {
-        return this.order != Order.HOLD;
-    }
-
-    public void setFollowing(boolean following) {
-        setOrder(following ? Order.FOLLOW : Order.HOLD);
-    }
-
-    /**
-     * Focus the most recent hostile target engaged by the owner.
-     * Every companion owned by the same player can call this method, so a team
-     * naturally converges on the same opponent.
-     */
-    public boolean focusOwnerTarget() {
-        LivingEntity owner = getOwner();
-        if (owner == null) {
-            return false;
-        }
-
-        LivingEntity focusedTarget = owner.getLastHurtMob();
-        if (!isValidCombatTarget(focusedTarget)) {
-            return false;
-        }
-
-        BrainUtil.setTargetOfEntity(this, focusedTarget);
-        return true;
     }
 
     @Override
     protected void customServerAiStep(ServerLevel level) {
         super.customServerAiStep(level);
 
+        // These decisions are automatic. No player-issued follow/guard/focus modes are needed.
+        updateCombatProgression();
+
         if (this.tickCount % 10 == 0) {
             selectTacticalTarget();
+            collectAndShareNearbyLoot(level);
         }
+
+        if (this.tickCount % 200 == 0) {
+            rememberCurrentBiome(level);
+        }
+    }
+
+    private void updateCombatProgression() {
+        LivingEntity currentTarget = BrainUtil.getTargetOfEntity(this);
+
+        if (this.observedTarget != null && !this.observedTarget.isAlive()) {
+            LivingEntity killer = this.observedTarget.getLastHurtByMob();
+            LivingEntity owner = getOwner();
+
+            // Reward the team only when the teammate or its owner actually contributed.
+            if (killer == this || (owner != null && killer == owner)) {
+                this.companionKills++;
+                if (owner instanceof ServerPlayer serverPlayer) {
+                    gainExperience(serverPlayer, 30, "за совместный бой");
+                }
+            }
+
+            this.observedTarget = null;
+        }
+
+        if (currentTarget != null && currentTarget.isAlive()) {
+            this.observedTarget = currentTarget;
+        }
+    }
+
+    private void gainExperience(ServerPlayer owner, int amount, String reason) {
+        if (this.companionLevel >= MAX_LEVEL || amount <= 0) {
+            return;
+        }
+
+        this.companionExperience += amount;
+        boolean levelledUp = false;
+
+        while (this.companionLevel < MAX_LEVEL) {
+            int required = experienceForNextLevel();
+            if (this.companionExperience < required) {
+                break;
+            }
+
+            this.companionExperience -= required;
+            this.companionLevel++;
+            levelledUp = true;
+            applyProgressionAttributes();
+        }
+
+        if (levelledUp) {
+            setCustomName(Component.literal("Teammate · Lv. " + this.companionLevel));
+            setCustomNameVisible(true);
+            owner.sendSystemMessage(Component.literal(
+                    "Твой напарник повысил уровень до " + this.companionLevel
+                            + "! Он стал сильнее. (" + reason + ")"
+            ));
+        }
+    }
+
+    private int experienceForNextLevel() {
+        return 100 + (this.companionLevel - 1) * 50;
+    }
+
+    private void applyProgressionAttributes() {
+        double levelBonus = this.companionLevel - 1.0D;
+
+        var maxHealth = getAttribute(Attributes.MAX_HEALTH);
+        if (maxHealth != null) {
+            maxHealth.setBaseValue(40.0D + levelBonus * 2.0D);
+        }
+
+        var attackDamage = getAttribute(Attributes.ATTACK_DAMAGE);
+        if (attackDamage != null) {
+            attackDamage.setBaseValue(5.0D + levelBonus * 0.35D);
+        }
+
+        var movementSpeed = getAttribute(Attributes.MOVEMENT_SPEED);
+        if (movementSpeed != null) {
+            movementSpeed.setBaseValue(0.34D + Math.min(levelBonus * 0.004D, 0.06D));
+        }
+
+        setHealth(Math.min(getMaxHealth(), getHealth() + 2.0F));
+    }
+
+    private void rememberCurrentBiome(ServerLevel level) {
+        String biomeId = level.getBiome(blockPosition())
+                .unwrapKey()
+                .map(key -> key.location().toString())
+                .orElse("");
+
+        if (biomeId.isBlank() || !this.visitedBiomes.add(biomeId)) {
+            return;
+        }
+
+        while (this.visitedBiomes.size() > MAX_REMEMBERED_BIOMES) {
+            this.visitedBiomes.remove(this.visitedBiomes.iterator().next());
+        }
+
+        if (getOwner() instanceof ServerPlayer owner) {
+            gainExperience(owner, 20, "за исследование нового биома");
+        }
+    }
+
+    /**
+     * The companion gathers nearby world drops while travelling with its owner.
+     * Items are delivered directly to the owner's inventory; player-thrown items
+     * are deliberately ignored so the companion does not pick up things the
+     * owner intentionally dropped.
+     */
+    private void collectAndShareNearbyLoot(ServerLevel level) {
+        if (BrainUtil.getTargetOfEntity(this) != null) {
+            return;
+        }
+
+        if (!(getOwner() instanceof ServerPlayer owner)
+                || !owner.isAlive()
+                || owner.level() != level
+                || this.distanceToSqr(owner) > 18.0D * 18.0D) {
+            return;
+        }
+
+        List<ItemEntity> nearbyItems = level.getEntitiesOfClass(
+                ItemEntity.class,
+                getBoundingBox().inflate(LOOT_SCAN_RANGE, 4.0D, LOOT_SCAN_RANGE),
+                item -> {
+                    if (!item.isAlive() || item.getItem().isEmpty()) {
+                        return false;
+                    }
+
+                    Entity thrower = item.getOwner();
+                    return thrower == null || !(thrower instanceof Player);
+                }
+        );
+
+        ItemEntity nearestItem = nearbyItems.stream()
+                .min(Comparator.comparingDouble(this::distanceToSqr))
+                .orElse(null);
+
+        if (nearestItem == null) {
+            return;
+        }
+
+        if (distanceToSqr(nearestItem) <= 2.25D) {
+            ItemStack offered = nearestItem.getItem().copy();
+            owner.getInventory().add(offered);
+
+            if (offered.isEmpty()) {
+                nearestItem.discard();
+                BrainUtil.clearMemory(this, MemoryModuleType.WALK_TARGET);
+            } else if (offered.getCount() != nearestItem.getItem().getCount()) {
+                // Keep any remainder in the world if the owner's inventory was full.
+                nearestItem.setItem(offered);
+            }
+            return;
+        }
+
+        // Move to the nearest useful drop only while not fighting.
+        BrainUtil.setMemory(
+                this,
+                MemoryModuleType.WALK_TARGET,
+                new WalkTarget(nearestItem, 1.12F, 1)
+        );
     }
 
     private void selectTacticalTarget() {
@@ -182,24 +336,11 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
             attacksTeammate |= mob.getTarget() == this;
         }
 
-        if (!hostile && !attacksOwner && !attacksTeammate && !ownerFocusedTarget) {
-            return false;
-        }
-
-        if (this.order == Order.GUARD
-                && !attacksOwner && !attacksTeammate && !ownerFocusedTarget) {
-            return false;
-        }
-
-        return this.order != Order.HOLD
-                || this.distanceToSqr(target) <= HOLD_DEFENCE_RANGE_SQUARED
-                || attacksOwner
-                || attacksTeammate;
+        return hostile || attacksOwner || attacksTeammate || ownerFocusedTarget;
     }
 
     private double threatScore(LivingEntity target) {
         double score = this.distanceToSqr(target);
-
         LivingEntity owner = getOwner();
 
         if (owner != null && owner.getLastHurtByMob() == target) {
@@ -253,7 +394,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                         new TargetOrRetaliate<TeammateEntity>()
                                 .canRetaliateAgainst(this::isValidCombatTarget),
                         new FollowOwner<TeammateEntity>()
-                                .startCondition(entity -> entity.isFollowing() && entity.getOwner() != null),
+                                .startCondition(entity -> entity.getOwner() != null),
                         new SetPlayerLookTarget<>(),
                         new SetRandomLookTarget<>()
                 ),
@@ -267,8 +408,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return List.of(
                 new InvalidateAttackTarget<>(),
                 new SetWalkTargetToAttackTarget<TeammateEntity>()
-                        .speedModifier((entity, target) ->
-                                entity.getOrder() == Order.FOLLOW ? 1.18F : 1.08F)
+                        .speedModifier(1.16F)
                         .closeEnoughDist(2)
                         .startCondition(entity ->
                                 entity.getTarget() != null
@@ -307,8 +447,10 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
             output.putString("pprere_owner", this.ownerUuid.toString());
         }
 
-        output.putString("pprere_order", this.order.name());
-        output.putBoolean("pprere_following", isFollowing());
+        output.putInt("pprere_level", this.companionLevel);
+        output.putInt("pprere_experience", this.companionExperience);
+        output.putInt("pprere_kills", this.companionKills);
+        output.putString("pprere_visited_biomes", String.join(";", this.visitedBiomes));
     }
 
     @Override
@@ -323,14 +465,24 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
             }
         });
 
-        input.getString("pprere_order").ifPresentOrElse(value -> {
-            try {
-                this.order = Order.valueOf(value);
-            } catch (IllegalArgumentException ignored) {
-                this.order = Order.FOLLOW;
+        this.companionLevel = Math.max(1, Math.min(MAX_LEVEL, input.getIntOr("pprere_level", 1)));
+        this.companionExperience = Math.max(0, input.getIntOr("pprere_experience", 0));
+        this.companionKills = Math.max(0, input.getIntOr("pprere_kills", 0));
+
+        input.getString("pprere_visited_biomes").ifPresent(value -> {
+            if (!value.isBlank()) {
+                for (String biome : value.split(";")) {
+                    if (!biome.isBlank()) {
+                        this.visitedBiomes.add(biome);
+                    }
+                }
             }
-        }, () -> this.order = input.getBooleanOr("pprere_following", true)
-                ? Order.FOLLOW
-                : Order.HOLD);
+        });
+
+        while (this.visitedBiomes.size() > MAX_REMEMBERED_BIOMES) {
+            this.visitedBiomes.remove(this.visitedBiomes.iterator().next());
+        }
+
+        applyProgressionAttributes();
     }
 }
