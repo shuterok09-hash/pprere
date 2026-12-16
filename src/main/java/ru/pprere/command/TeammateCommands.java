@@ -98,7 +98,7 @@ public final class TeammateCommands {
     }
 
     private static List<TeammateEntity> ownedNearby(ServerPlayer player) {
-        return player.serverLevel().getEntitiesOfClass(
+        return player.level().getEntitiesOfClass(
                 TeammateEntity.class,
                 player.getBoundingBox().inflate(128.0D),
                 teammate -> player.getUUID().equals(teammate.getOwnerUUID())
