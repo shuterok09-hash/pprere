@@ -31,6 +31,7 @@ public final class TeammateCommands {
                 .then(Commands.literal("follow").executes(context -> setOrder(context.getSource(), TeammateEntity.Order.FOLLOW)))
                 .then(Commands.literal("guard").executes(context -> setOrder(context.getSource(), TeammateEntity.Order.GUARD)))
                 .then(Commands.literal("stay").executes(context -> setOrder(context.getSource(), TeammateEntity.Order.HOLD)))
+                .then(Commands.literal("focus").executes(context -> focus(context.getSource())))
                 .then(Commands.literal("status").executes(context -> status(context.getSource())))
         );
     }
@@ -81,6 +82,31 @@ public final class TeammateCommands {
         };
         source.sendSuccess(() -> Component.literal(message), false);
         return teammates.size();
+    }
+
+    private static int focus(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        ServerPlayer player = source.getPlayerOrException();
+        List<TeammateEntity> teammates = ownedNearby(player);
+
+        if (teammates.isEmpty()) {
+            source.sendFailure(Component.literal("Рядом нет твоего напарника."));
+            return 0;
+        }
+
+        int focused = 0;
+        for (TeammateEntity teammate : teammates) {
+            if (teammate.focusOwnerTarget()) {
+                focused++;
+            }
+        }
+
+        if (focused == 0) {
+            source.sendFailure(Component.literal("Сначала атакуй противника сам — напарник подхватит твою цель. Он не будет фокусировать мирных существ."));
+            return 0;
+        }
+
+        source.sendSuccess(() -> Component.literal("Напарник переключился на твою цель. Команда получила общий фокус."), false);
+        return focused;
     }
 
     private static int status(CommandSourceStack source) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
