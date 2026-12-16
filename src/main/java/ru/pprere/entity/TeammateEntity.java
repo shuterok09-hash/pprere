@@ -55,6 +55,10 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         this.ownerUuid = ownerUuid;
     }
 
+    public UUID getOwnerUuid() {
+        return this.ownerUuid;
+    }
+
     @Override
     public EntityReference<LivingEntity> getOwnerReference() {
         return this.ownerUuid == null ? null : EntityReference.of(this.ownerUuid);

@@ -101,7 +101,7 @@ public final class TeammateCommands {
         return player.level().getEntitiesOfClass(
                 TeammateEntity.class,
                 player.getBoundingBox().inflate(128.0D),
-                teammate -> player.getUUID().equals(teammate.getOwnerUUID())
+                teammate -> player.getUUID().equals(teammate.getOwnerUuid())
         );
     }
 }
