@@ -77,6 +77,11 @@ public final class CompanionSurvivalPlanner {
                     "Крафчу каменную кирку", ResourceTarget.NONE);
         }
 
+        if (inventory.ironPickaxe()) {
+            return new Plan("Исследовать новые земли",
+                    "Разведываю окрестности и прикрываю тебя", ResourceTarget.NONE);
+        }
+
         if (!inventory.hasFurnace()) {
             if (inventory.cobblestone() < 8) {
                 return new Plan("Построить нашу базу",
