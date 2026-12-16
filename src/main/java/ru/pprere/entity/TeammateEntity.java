@@ -1,6 +1,8 @@
 package ru.pprere.entity;
 
+import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.ai.behavior.BehaviorControl;
@@ -54,8 +56,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
     }
 
     @Override
-    public UUID getOwnerUUID() {
-        return this.ownerUuid;
+    public EntityReference<LivingEntity> getOwnerReference() {
+        return this.ownerUuid == null ? null : EntityReference.of(this.ownerUuid);
     }
 
     public boolean isFollowing() {
@@ -138,6 +140,6 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                 this.ownerUuid = null;
             }
         });
-        this.following = input.getBoolean("pprere_following").orElse(true);
+        this.following = input.getBooleanOr("pprere_following", true);
     }
 }
