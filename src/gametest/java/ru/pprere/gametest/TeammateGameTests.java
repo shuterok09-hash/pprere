@@ -125,6 +125,17 @@ public final class TeammateGameTests implements CustomTestMethodInvoker {
         context.succeed();
     }
 
+    @GameTest
+    public void plannerSwitchesToExplorationAfterIronPickaxe(GameTestHelper context) {
+        var plan = CompanionSurvivalPlanner.choose(snapshot(0, 0, 2, 8, 0, 0, 0,
+                true, true, true, true, false));
+        context.assertTrue(plan.target() == CompanionSurvivalPlanner.ResourceTarget.NONE,
+                "The teammate must stop gathering starter materials after reaching iron tools.");
+        context.assertTrue(plan.longTermGoal().equals("Исследовать новые земли"),
+                "The next milestone must become exploration.");
+        context.succeed();
+    }
+
     private static CompanionSurvivalPlanner.Snapshot snapshot(
             int logs, int planks, int sticks, int cobblestone,
             int rawIron, int ironIngots, int coal,
