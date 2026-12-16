@@ -1,5 +1,6 @@
 package ru.pprere.entity;
 
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -99,8 +100,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
     }
 
     @Override
-    protected void customServerAiStep() {
-        super.customServerAiStep();
+    protected void customServerAiStep(ServerLevel level) {
+        super.customServerAiStep(level);
 
         if (this.tickCount % 10 == 0) {
             selectTacticalTarget();
@@ -227,7 +228,6 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return List.of(
                 new InvalidateAttackTarget<>(),
                 new SetWalkTargetToAttackTarget<TeammateEntity>()
-                        .speedMod((entity, target) -> entity.getOrder() == Order.FOLLOW ? 1.18F : 1.05F)
                         .startCondition(entity ->
                                 entity.getTarget() != null
                                         && entity.distanceToSqr(entity.getTarget()) > 25.0D),
@@ -242,11 +242,11 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                             return distance > 4.0D && distance <= 25.0D;
                         }),
                 new AnimatableMeleeAttack<TeammateEntity>(0)
-                        .attackInterval(entity -> entity.getRandom().nextInt(12, 16))
+                        .attackInterval((entity, target) -> entity.getRandom().nextInt(12, 16))
                         .whenStarting(entity -> entity.setAggressive(true))
                         .whenStopping(entity -> entity.setAggressive(false)),
                 new ReactToUnreachableTarget<TeammateEntity>()
-                        .timeBeforeReacting(entity -> 60)
+                        .timeBeforeReacting((entity, target) -> 60)
                         .reaction((entity, isTowering) -> {
                             entity.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
                             entity.getBrain().eraseMemory(MemoryModuleType.ATTACK_TARGET);
