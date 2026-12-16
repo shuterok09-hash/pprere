@@ -30,9 +30,11 @@ import net.tslat.smartbrainlib.api.core.behaviour.custom.target.SetPlayerLookTar
 import net.tslat.smartbrainlib.api.core.behaviour.custom.target.SetRandomLookTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.target.TargetOrRetaliate;
 import net.tslat.smartbrainlib.api.core.sensor.ExtendedSensor;
+import net.tslat.smartbrainlib.api.core.sensor.custom.UnreachableTargetSensor;
 import net.tslat.smartbrainlib.api.core.sensor.vanilla.HurtBySensor;
 import net.tslat.smartbrainlib.api.core.sensor.vanilla.NearbyLivingEntitySensor;
 import net.tslat.smartbrainlib.api.core.sensor.vanilla.NearbyPlayersSensor;
+import net.tslat.smartbrainlib.util.BrainUtil;
 
 import java.util.Comparator;
 import java.util.List;
@@ -109,10 +111,10 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
     }
 
     private void selectTacticalTarget() {
-        LivingEntity currentTarget = getTarget();
+        LivingEntity currentTarget = BrainUtil.getTargetOfEntity(this);
 
         if (currentTarget != null && !isValidCombatTarget(currentTarget)) {
-            setTarget(null);
+            BrainUtil.setTargetOfEntity(this, null);
             currentTarget = null;
         }
 
@@ -132,7 +134,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
 
         if (currentTarget == null || bestTarget == currentTarget
                 || threatScore(bestTarget) + 16.0D < threatScore(currentTarget)) {
-            setTarget(bestTarget);
+            BrainUtil.setTargetOfEntity(this, bestTarget);
         }
     }
 
@@ -193,7 +195,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                         .setRadius((int) TARGET_SCAN_RANGE)
                         .setPredicate((self, target) ->
                                 target == self.getOwner() || self.isValidCombatTarget(target)),
-                new HurtBySensor<>()
+                new HurtBySensor<>(),
+                new UnreachableTargetSensor<>()
         );
     }
 
