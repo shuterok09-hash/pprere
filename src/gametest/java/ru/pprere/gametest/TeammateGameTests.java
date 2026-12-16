@@ -5,6 +5,7 @@ import java.util.UUID;
 
 import net.fabricmc.fabric.api.gametest.v1.CustomTestMethodInvoker;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
@@ -19,7 +20,7 @@ public final class TeammateGameTests implements CustomTestMethodInvoker {
     public void teammateHasSurvivalAttributes(GameTestHelper context) {
         TeammateEntity teammate = new TeammateEntity(ModEntities.TEAMMATE, context.getLevel());
         teammate.setOwnerUUID(UUID.randomUUID());
-        teammate.setHomePosition(context.getAbsolutePos(1, 1, 1));
+        teammate.setHomePosition(new BlockPos(1, 1, 1));
         teammate.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
 
         context.getLevel().addFreshEntity(teammate);
