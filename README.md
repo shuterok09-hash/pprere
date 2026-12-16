@@ -1,58 +1,58 @@
-# PPRERE — Minecraft Teammate
+# PPRERE — Autonomous Minecraft Teammate
 
-PPRERE is a server-side companion mod for Minecraft Java 26.2. The goal is to create a genuine co-op partner rather than a pet that only follows the player.
+PPRERE is a server-side companion for Minecraft Java 26.2. The goal is a genuine co-op partner that makes its own decisions instead of waiting for player-issued orders.
 
-The companion's decisions run on the server through Minecraft's entity AI and SmartBrainLib. There is no external AI service, account, API key, or network dependency.
+The companion uses Minecraft's server-side entity AI and SmartBrainLib. There is no external AI service, account, API key, or cloud dependency.
 
 ## Development roadmap
 
 ### Stage 1 — Companion brain foundation
 
-- Persistent owner identity and saved orders.
-- Follow, guard, and hold-position orders.
-- Tactical target selection: hostile mobs attacking the owner receive priority over idle nearby hostiles.
-- Guard mode only engages mobs that have selected the owner or teammate.
-- Hold mode defends its local area and still responds to direct threats against the owner.
-- Closes distance when far away, uses lateral movement in close combat, and attacks on a controlled cooldown.
-- Drops unreachable targets so the brain can reassess instead of repeatedly pushing against a blocked path.
-- Status reports the current order, health, and combat target.
+- Persistent owner identity.
+- Autonomous following and self-defence.
+- Threat selection prioritises mobs attacking the owner.
+- Closes distance, strafes in melee range, and recovers from unreachable targets.
 
 ### Stage 2 — Team combat
 
-- The companion prioritises enemies that are currently attacking the owner.
 - The companion recognises the hostile target the owner has most recently hit and helps finish that fight.
-- `/teammate focus` explicitly tells every nearby owned companion to focus the owner's current hostile target.
+- It prioritises enemies that are currently attacking the owner.
 - Multiple companions belonging to the same owner converge on the same player-selected target.
-- Combat approach speed adapts to the current order; close-range strafing uses a tighter distance suited to a melee teammate.
-- Melee attacks use a shorter, slightly varied cooldown to avoid a rigid attack rhythm.
-- Player targets are only eligible when the owner has actively engaged them, while allied targets are excluded.
+- Combat approach speed and melee rhythm are adjusted for closer team fighting.
 
-The combat system uses server-side target memory and SmartBrainLib behaviours. It does not claim to be a full human-level PvP bot; timing, terrain use, defensive reactions, and balance still need in-game testing during Stage 4.
+### Stage 3 — Autonomous survival and progression
 
-### Stage 3 — Shared survival and progression
-
-Planned: resource tasks, exploration support, shared base work, persistent adventure notes, and a progression system that improves the companion over time.
+- Manual follow, guard, stay, focus, and status commands are removed. The companion follows and protects its owner automatically.
+- Nearby dropped loot is collected while travelling with the owner and transferred into the owner's inventory.
+- Items deliberately dropped by players are ignored; if the owner's inventory is full, the remaining stack stays in the world.
+- The companion earns experience for fights in which it or its owner contributed to the kill.
+- The companion also earns exploration experience when it discovers a new biome.
+- Persistent levels increase maximum health, attack damage, and movement speed.
+- Up to 64 discovered biome IDs are remembered and saved with the companion.
 
 ### Stage 4 — In-game verification and fixes
 
 Test the complete gameplay loop in a real world or server, collect logs and reproduction steps, and fix stability, AI, balance, and compatibility issues.
 
-## Commands
+Stage 3 is an autonomous survival foundation, not a claim that the companion already mines arbitrary blocks or builds a base. Those tasks need safe tool handling, world-interaction rules, and in-game balancing.
 
-- /teammate spawn — create your companion.
-- /teammate follow — follow and engage nearby hostile mobs.
-- /teammate guard — stay with you and prioritise enemies targeting you.
-- /teammate stay — hold the current area and defend it.
-- /teammate focus — help finish the hostile target you most recently hit.
-- /teammate status — show order, health, and current target.
+## Player interaction
+
+There is only one recruitment command:
+
+- \`/teammate spawn\` — meet your companion for the first time.
+
+After recruitment, there are no movement or combat control commands. The companion chooses targets, follows, protects, collects nearby dropped loot, shares it, explores with the player, and develops independently.
 
 ## Build
 
 Requirements: Java 25 and Gradle 9.8.2.
 
-Run ./gradlew build
+\`\`\`bash
+./gradlew build
+\`\`\`
 
-The build produces a mod jar in build/libs/.
+The build produces a mod jar in \`build/libs/\`.
 
 ## Dependencies
 
@@ -61,4 +61,4 @@ The build produces a mod jar in build/libs/.
 - Fabric API 0.161.1+26.2
 - SmartBrainLib 2.0.3 for Fabric 26.2
 
-SmartBrainLib provides reusable sensors and behaviours. Navigation, target selection, command state, and save data are handled on the Minecraft server.
+SmartBrainLib provides the brain, sensors, and reusable behaviour primitives. Navigation, target selection, loot sharing, progression, and companion memory run on the Minecraft server.
