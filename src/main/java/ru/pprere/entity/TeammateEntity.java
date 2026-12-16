@@ -7,6 +7,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.OwnableEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.ai.behavior.BehaviorControl;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.monster.skeleton.Skeleton;
@@ -101,6 +102,26 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         setOrder(following ? Order.FOLLOW : Order.HOLD);
     }
 
+    /**
+     * Focus the most recent hostile target engaged by the owner.
+     * Every companion owned by the same player can call this method, so a team
+     * naturally converges on the same opponent.
+     */
+    public boolean focusOwnerTarget() {
+        LivingEntity owner = getOwner();
+        if (owner == null) {
+            return false;
+        }
+
+        LivingEntity focusedTarget = owner.getLastHurtMob();
+        if (!isValidCombatTarget(focusedTarget)) {
+            return false;
+        }
+
+        BrainUtil.setTargetOfEntity(this, focusedTarget);
+        return true;
+    }
+
     @Override
     protected void customServerAiStep(ServerLevel level) {
         super.customServerAiStep(level);
@@ -148,20 +169,25 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
             return false;
         }
 
-        boolean attacksOwner = false;
-        boolean attacksTeammate = false;
+        boolean hostile = target.getType().getCategory() == MobCategory.MONSTER;
+        boolean ownerFocusedTarget = owner != null
+                && owner.getLastHurtMob() == target
+                && (hostile || target instanceof Player);
+
+        boolean attacksOwner = owner != null && owner.getLastHurtByMob() == target;
+        boolean attacksTeammate = this.getLastHurtByMob() == target;
 
         if (target instanceof Mob mob) {
-            attacksOwner = owner != null && mob.getTarget() == owner;
-            attacksTeammate = mob.getTarget() == this;
+            attacksOwner |= mob.getTarget() == owner;
+            attacksTeammate |= mob.getTarget() == this;
         }
 
-        boolean hostile = target.getType().getCategory() == MobCategory.MONSTER;
-        if (!hostile && !attacksOwner && !attacksTeammate) {
+        if (!hostile && !attacksOwner && !attacksTeammate && !ownerFocusedTarget) {
             return false;
         }
 
-        if (this.order == Order.GUARD && !attacksOwner && !attacksTeammate) {
+        if (this.order == Order.GUARD
+                && !attacksOwner && !attacksTeammate && !ownerFocusedTarget) {
             return false;
         }
 
@@ -174,14 +200,24 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
     private double threatScore(LivingEntity target) {
         double score = this.distanceToSqr(target);
 
-        if (target instanceof Mob mob) {
-            LivingEntity owner = getOwner();
+        LivingEntity owner = getOwner();
 
+        if (owner != null && owner.getLastHurtByMob() == target) {
+            score -= 2048.0D;
+        } else if (owner != null && owner.getLastHurtMob() == target) {
+            score -= 1024.0D;
+        }
+
+        if (target instanceof Mob mob) {
             if (owner != null && mob.getTarget() == owner) {
-                score -= 1024.0D;
+                score -= 2048.0D;
             } else if (mob.getTarget() == this) {
                 score -= 512.0D;
             }
+        }
+
+        if (this.getLastHurtByMob() == target) {
+            score -= 512.0D;
         }
 
         return score;
@@ -231,10 +267,15 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return List.of(
                 new InvalidateAttackTarget<>(),
                 new SetWalkTargetToAttackTarget<TeammateEntity>()
+                        .speedModifier((entity, target) ->
+                                entity.getOrder() == Order.FOLLOW ? 1.18F : 1.08F)
+                        .closeEnoughDist(2)
                         .startCondition(entity ->
                                 entity.getTarget() != null
                                         && entity.distanceToSqr(entity.getTarget()) > 25.0D),
                 new StrafeTarget<TeammateEntity>()
+                        .speedModifier(1.12F)
+                        .strafeDistance(3.2F)
                         .startCondition(entity -> {
                             LivingEntity target = entity.getTarget();
                             if (target == null) {
@@ -245,7 +286,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                             return distance > 4.0D && distance <= 25.0D;
                         }),
                 new AnimatableMeleeAttack<TeammateEntity>(0)
-                        .attackInterval((entity, target) -> entity.getRandom().nextInt(12, 16))
+                        .attackInterval((entity, target) -> entity.getRandom().nextInt(10, 14))
                         .whenStarting(entity -> entity.setAggressive(true))
                         .whenStopping(entity -> entity.setAggressive(false)),
                 new ReactToUnreachableTarget<TeammateEntity>()
