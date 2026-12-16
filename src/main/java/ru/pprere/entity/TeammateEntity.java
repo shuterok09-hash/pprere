@@ -3,6 +3,7 @@ package ru.pprere.entity;
 import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.ai.behavior.BehaviorControl;
@@ -17,9 +18,11 @@ import net.tslat.smartbrainlib.api.core.behaviour.custom.attack.AnimatableMeleeA
 import net.tslat.smartbrainlib.api.core.behaviour.custom.look.LookAtTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.misc.AvoidSun;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.misc.Idle;
+import net.tslat.smartbrainlib.api.core.behaviour.custom.misc.ReactToUnreachableTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.move.EscapeSun;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.move.FollowOwner;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.move.MoveToWalkTarget;
+import net.tslat.smartbrainlib.api.core.behaviour.custom.move.StrafeTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.path.SetWalkTargetToAttackTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.target.InvalidateAttackTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.target.SetPlayerLookTarget;
@@ -30,12 +33,22 @@ import net.tslat.smartbrainlib.api.core.sensor.vanilla.HurtBySensor;
 import net.tslat.smartbrainlib.api.core.sensor.vanilla.NearbyLivingEntitySensor;
 import net.tslat.smartbrainlib.api.core.sensor.vanilla.NearbyPlayersSensor;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
 public final class TeammateEntity extends Skeleton implements SmartBrainOwner<TeammateEntity>, OwnableEntity {
+    private static final double TARGET_SCAN_RANGE = 32.0D;
+    private static final double HOLD_DEFENCE_RANGE_SQUARED = 144.0D;
+
+    public enum Order {
+        FOLLOW,
+        GUARD,
+        HOLD
+    }
+
     private UUID ownerUuid;
-    private boolean following = true;
+    private Order order = Order.FOLLOW;
 
     public TeammateEntity(EntityType<? extends TeammateEntity> entityType, Level level) {
         super(entityType, level);
@@ -64,13 +77,111 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return this.ownerUuid == null ? null : EntityReference.of(this.ownerUuid);
     }
 
+    public Order getOrder() {
+        return this.order;
+    }
+
+    public void setOrder(Order order) {
+        this.order = order == null ? Order.FOLLOW : order;
+        this.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
+
+        if (this.order == Order.HOLD) {
+            this.getNavigation().stop();
+        }
+    }
+
     public boolean isFollowing() {
-        return this.following;
+        return this.order != Order.HOLD;
     }
 
     public void setFollowing(boolean following) {
-        this.following = following;
-        this.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
+        setOrder(following ? Order.FOLLOW : Order.HOLD);
+    }
+
+    @Override
+    protected void customServerAiStep() {
+        super.customServerAiStep();
+
+        if (this.tickCount % 10 == 0) {
+            selectTacticalTarget();
+        }
+    }
+
+    private void selectTacticalTarget() {
+        LivingEntity currentTarget = getTarget();
+
+        if (currentTarget != null && !isValidCombatTarget(currentTarget)) {
+            setTarget(null);
+            currentTarget = null;
+        }
+
+        List<LivingEntity> candidates = this.level().getEntitiesOfClass(
+                LivingEntity.class,
+                this.getBoundingBox().inflate(TARGET_SCAN_RANGE),
+                this::isValidCombatTarget
+        );
+
+        LivingEntity bestTarget = candidates.stream()
+                .min(Comparator.comparingDouble(this::threatScore))
+                .orElse(null);
+
+        if (bestTarget == null) {
+            return;
+        }
+
+        if (currentTarget == null || bestTarget == currentTarget
+                || threatScore(bestTarget) + 16.0D < threatScore(currentTarget)) {
+            setTarget(bestTarget);
+        }
+    }
+
+    private boolean isValidCombatTarget(LivingEntity target) {
+        if (target == null || target == this || !target.isAlive() || target.isAlliedTo(this)) {
+            return false;
+        }
+
+        LivingEntity owner = getOwner();
+        if (target == owner) {
+            return false;
+        }
+
+        boolean attacksOwner = false;
+        boolean attacksTeammate = false;
+
+        if (target instanceof Mob mob) {
+            attacksOwner = owner != null && mob.getTarget() == owner;
+            attacksTeammate = mob.getTarget() == this;
+        }
+
+        boolean hostile = target.getType().getCategory() == MobCategory.MONSTER;
+        if (!hostile && !attacksOwner && !attacksTeammate) {
+            return false;
+        }
+
+        if (this.order == Order.GUARD && !attacksOwner && !attacksTeammate) {
+            return false;
+        }
+
+        return this.order != Order.HOLD
+                || this.distanceToSqr(target) <= HOLD_DEFENCE_RANGE_SQUARED
+                || attacksOwner
+                || attacksTeammate;
+    }
+
+    private double threatScore(LivingEntity target) {
+        double score = this.distanceToSqr(target);
+
+        if (target instanceof Mob mob) {
+            LivingEntity owner = getOwner();
+
+            if (owner != null && mob.getTarget() == owner) {
+                score -= 1024.0D;
+            } else if (mob.getTarget() == this) {
+                score -= 512.0D;
+            }
+        }
+
+        return score;
     }
 
     @Override
@@ -78,10 +189,9 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return List.of(
                 new NearbyPlayersSensor<TeammateEntity>().setRadius(48),
                 new NearbyLivingEntitySensor<TeammateEntity>()
-                        .setRadius(48)
+                        .setRadius((int) TARGET_SCAN_RANGE)
                         .setPredicate((self, target) ->
-                                target.getType().getCategory() == MobCategory.MONSTER
-                                        || (self.getOwner() != null && target.getUUID().equals(self.getOwner().getUUID()))),
+                                target == self.getOwner() || self.isValidCombatTarget(target)),
                 new HurtBySensor<>()
         );
     }
@@ -101,7 +211,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return List.of(
                 new FirstApplicableBehaviour<TeammateEntity>(
                         new TargetOrRetaliate<TeammateEntity>()
-                                .canRetaliateAgainst(target -> target.getType().getCategory() == MobCategory.MONSTER),
+                                .canRetaliateAgainst(this::isValidCombatTarget),
                         new FollowOwner<TeammateEntity>()
                                 .startCondition(entity -> entity.isFollowing() && entity.getOwner() != null),
                         new SetPlayerLookTarget<>(),
@@ -116,10 +226,33 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
     public List<? extends BehaviorControl<?>> getFightingBehaviours(TeammateEntity owner) {
         return List.of(
                 new InvalidateAttackTarget<>(),
-                new SetWalkTargetToAttackTarget<>(),
-                new AnimatableMeleeAttack<>(0)
+                new SetWalkTargetToAttackTarget<TeammateEntity>()
+                        .speedMod((entity, target) -> entity.getOrder() == Order.FOLLOW ? 1.18F : 1.05F)
+                        .startCondition(entity ->
+                                entity.getTarget() != null
+                                        && entity.distanceToSqr(entity.getTarget()) > 25.0D),
+                new StrafeTarget<TeammateEntity>()
+                        .startCondition(entity -> {
+                            LivingEntity target = entity.getTarget();
+                            if (target == null) {
+                                return false;
+                            }
+
+                            double distance = entity.distanceToSqr(target);
+                            return distance > 4.0D && distance <= 25.0D;
+                        }),
+                new AnimatableMeleeAttack<TeammateEntity>(0)
+                        .attackInterval(entity -> entity.getRandom().nextInt(12, 16))
                         .whenStarting(entity -> entity.setAggressive(true))
-                        .whenStopping(entity -> entity.setAggressive(false))
+                        .whenStopping(entity -> entity.setAggressive(false)),
+                new ReactToUnreachableTarget<TeammateEntity>()
+                        .timeBeforeReacting(entity -> 60)
+                        .reaction((entity, isTowering) -> {
+                            entity.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
+                            entity.getBrain().eraseMemory(MemoryModuleType.ATTACK_TARGET);
+                            entity.setTarget(null);
+                        })
+                        .cooldownFor(entity -> 40)
         );
     }
 
@@ -130,7 +263,9 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         if (this.ownerUuid != null) {
             output.putString("pprere_owner", this.ownerUuid.toString());
         }
-        output.putBoolean("pprere_following", this.following);
+
+        output.putString("pprere_order", this.order.name());
+        output.putBoolean("pprere_following", isFollowing());
     }
 
     @Override
@@ -144,6 +279,15 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                 this.ownerUuid = null;
             }
         });
-        this.following = input.getBooleanOr("pprere_following", true);
+
+        input.getString("pprere_order").ifPresentOrElse(value -> {
+            try {
+                this.order = Order.valueOf(value);
+            } catch (IllegalArgumentException ignored) {
+                this.order = Order.FOLLOW;
+            }
+        }, () -> this.order = input.getBooleanOr("pprere_following", true)
+                ? Order.FOLLOW
+                : Order.HOLD);
     }
 }
