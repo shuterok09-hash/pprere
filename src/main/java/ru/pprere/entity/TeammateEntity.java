@@ -441,7 +441,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         BlockPos tablePos = craftingTablePosition();
         if (!level.getBlockState(tablePos).is(Blocks.CRAFTING_TABLE)
                 && level.getBlockState(tablePos).isAir()
-                && level.getBlockState(tablePos.below()).isSolid()
+                && !level.getBlockState(tablePos.below()).isAir()
                 && consumeItems(owner, Items.CRAFTING_TABLE, 1)) {
             level.setBlockAndUpdate(tablePos, Blocks.CRAFTING_TABLE.defaultBlockState());
             owner.sendSystemMessage(Component.literal("Я поставил верстак у нашего лагеря."));
@@ -450,7 +450,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         BlockPos furnacePos = furnacePosition();
         if (!level.getBlockState(furnacePos).is(Blocks.FURNACE)
                 && level.getBlockState(furnacePos).isAir()
-                && level.getBlockState(furnacePos.below()).isSolid()
+                && !level.getBlockState(furnacePos.below()).isAir()
                 && consumeItems(owner, Items.FURNACE, 1)) {
             level.setBlockAndUpdate(furnacePos, Blocks.FURNACE.defaultBlockState());
             owner.sendSystemMessage(Component.literal("Печь готова. Теперь можно переплавлять железо."));
@@ -538,7 +538,6 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
 
         if (!hasCraftingTableAtHome(level)
                 && countItem(owner, Items.CRAFTING_TABLE) == 0
-                && hasTool(owner, Items.WOODEN_PICKAXE)
                 && countItem(owner, Items.OAK_PLANKS) >= 4
                 && consumeItems(owner, Items.OAK_PLANKS, 4)) {
             owner.getInventory().add(new ItemStack(Items.CRAFTING_TABLE));
