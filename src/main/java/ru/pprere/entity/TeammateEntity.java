@@ -24,6 +24,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -76,6 +77,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
     // Autonomous survival loop. The owner inventory is the shared team inventory.
     private BlockPos miningTarget;
     private int miningProgress;
+    private BlockPos homePosition;
+    private String homeDimension = "";
     private String shortTermGoal = "Следую за тобой";
     private String longTermGoal = "Освоить каменные инструменты";
 
@@ -123,6 +126,15 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
 
     public String getLongTermGoal() {
         return this.longTermGoal;
+    }
+
+    public void setHomePosition(BlockPos homePosition) {
+        this.homePosition = homePosition.immutable();
+        this.homeDimension = this.level().dimension().toString();
+    }
+
+    public BlockPos getHomePosition() {
+        return this.homePosition;
     }
 
     @Override
@@ -324,13 +336,29 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
             return;
         }
 
+        // The first meeting becomes the companion's home. If the owner changes
+        // dimensions, the teammate establishes a new local camp instead of
+        // trying to path to stale coordinates in another world.
+        String currentDimension = level.dimension().toString();
+        if (this.homePosition == null || !currentDimension.equals(this.homeDimension)) {
+            setHomePosition(owner.blockPosition());
+        }
+
+        if (owner.isSleeping()) {
+            setHomePosition(owner.blockPosition());
+        }
+
         if (BrainUtil.getTargetOfEntity(this) != null) {
             ensureCombatWeapon();
             clearMiningTask();
             return;
         }
 
-        craftAvailableTools(owner);
+        craftAvailableTools(level, owner);
+        ensureHomeBase(level, owner);
+        runHomeFurnace(level, owner);
+        craftAvailableTools(level, owner);
+        ensureHomeBase(level, owner);
 
         CompanionSurvivalPlanner.Plan plan = CompanionSurvivalPlanner.choose(
                 new CompanionSurvivalPlanner.Snapshot(
@@ -338,8 +366,16 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                         countItem(owner, Items.OAK_PLANKS),
                         countItem(owner, Items.STICK),
                         countItem(owner, Items.COBBLESTONE),
+                        countItem(owner, Items.RAW_IRON),
+                        countItem(owner, Items.IRON_INGOT),
+                        countItem(owner, Items.COAL),
                         hasTool(owner, Items.WOODEN_PICKAXE),
-                        hasTool(owner, Items.STONE_PICKAXE)
+                        hasTool(owner, Items.STONE_PICKAXE),
+                        hasTool(owner, Items.IRON_PICKAXE),
+                        hasFurnaceAtHome(level),
+                        hasFurnaceAtHome(level)
+                                && level.getBlockEntity(furnacePosition()) instanceof AbstractFurnaceBlockEntity furnace
+                                && !furnace.getItem(0).isEmpty()
                 )
         );
         updateGoalText(owner, plan);
@@ -349,9 +385,12 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
             return;
         }
 
-        Item requiredTool = plan.target() == CompanionSurvivalPlanner.ResourceTarget.STONE
-                ? (hasTool(owner, Items.STONE_PICKAXE) ? Items.STONE_PICKAXE : Items.WOODEN_PICKAXE)
-                : null;
+        Item requiredTool = switch (plan.target()) {
+            case STONE -> hasTool(owner, Items.STONE_PICKAXE)
+                    ? Items.STONE_PICKAXE : Items.WOODEN_PICKAXE;
+            case COAL_ORE, IRON_ORE -> Items.STONE_PICKAXE;
+            case OAK_LOG, NONE -> null;
+        };
         if (requiredTool != null) {
             if (!hasTool(owner, requiredTool)) {
                 clearMiningTask();
@@ -390,6 +429,87 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         }
     }
 
+    private void ensureHomeBase(ServerLevel level, ServerPlayer owner) {
+        if (this.homePosition == null || !level.dimension().toString().equals(this.homeDimension)
+                || owner.distanceToSqr(
+                        this.homePosition.getX() + 0.5D,
+                        this.homePosition.getY() + 0.5D,
+                        this.homePosition.getZ() + 0.5D) > 32.0D * 32.0D) {
+            return;
+        }
+
+        BlockPos tablePos = craftingTablePosition();
+        if (!level.getBlockState(tablePos).is(Blocks.CRAFTING_TABLE)
+                && level.getBlockState(tablePos).isAir()
+                && level.getBlockState(tablePos.below()).isSolid()
+                && consumeItems(owner, Items.CRAFTING_TABLE, 1)) {
+            level.setBlockAndUpdate(tablePos, Blocks.CRAFTING_TABLE.defaultBlockState());
+            owner.sendSystemMessage(Component.literal("Я поставил верстак у нашего лагеря."));
+        }
+
+        BlockPos furnacePos = furnacePosition();
+        if (!level.getBlockState(furnacePos).is(Blocks.FURNACE)
+                && level.getBlockState(furnacePos).isAir()
+                && level.getBlockState(furnacePos.below()).isSolid()
+                && consumeItems(owner, Items.FURNACE, 1)) {
+            level.setBlockAndUpdate(furnacePos, Blocks.FURNACE.defaultBlockState());
+            owner.sendSystemMessage(Component.literal("Печь готова. Теперь можно переплавлять железо."));
+        }
+    }
+
+    private void runHomeFurnace(ServerLevel level, ServerPlayer owner) {
+        if (!hasFurnaceAtHome(level)
+                || !(level.getBlockEntity(furnacePosition()) instanceof AbstractFurnaceBlockEntity furnace)) {
+            return;
+        }
+
+        ItemStack output = furnace.getItem(2);
+        if (!output.isEmpty()) {
+            ItemStack delivered = furnace.removeItem(2, output.getCount());
+            owner.getInventory().add(delivered);
+            if (!delivered.isEmpty()) {
+                furnace.setItem(2, delivered);
+            }
+        }
+
+        if (furnace.getItem(0).isEmpty()
+                && countItem(owner, Items.RAW_IRON) > 0
+                && (!furnace.getItem(1).isEmpty() || countItem(owner, Items.COAL) > 0)) {
+            int amount = Math.min(3, countItem(owner, Items.RAW_IRON));
+            ItemStack rawIron = takeItems(owner, Items.RAW_IRON, amount);
+            if (!rawIron.isEmpty()) {
+                furnace.setItem(0, rawIron);
+            }
+        }
+
+        if (furnace.getItem(1).isEmpty() && countItem(owner, Items.COAL) > 0) {
+            ItemStack fuel = takeItems(owner, Items.COAL, 1);
+            if (!fuel.isEmpty()) {
+                furnace.setItem(1, fuel);
+            }
+        }
+    }
+
+    private BlockPos craftingTablePosition() {
+        return this.homePosition.offset(2, 0, 0);
+    }
+
+    private BlockPos furnacePosition() {
+        return this.homePosition.offset(-2, 0, 0);
+    }
+
+    private boolean hasCraftingTableAtHome(ServerLevel level) {
+        return this.homePosition != null
+                && level.dimension().toString().equals(this.homeDimension)
+                && level.getBlockState(craftingTablePosition()).is(Blocks.CRAFTING_TABLE);
+    }
+
+    private boolean hasFurnaceAtHome(ServerLevel level) {
+        return this.homePosition != null
+                && level.dimension().toString().equals(this.homeDimension)
+                && level.getBlockState(furnacePosition()).is(Blocks.FURNACE);
+    }
+
     private void updateGoalText(ServerPlayer owner, CompanionSurvivalPlanner.Plan plan) {
         boolean changed = !this.shortTermGoal.equals(plan.shortTermGoal())
                 || !this.longTermGoal.equals(plan.longTermGoal());
@@ -402,8 +522,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         }
     }
 
-    private void craftAvailableTools(ServerPlayer owner) {
-        // Turn harvested oak logs into planks, then sticks, without requiring commands.
+    private void craftAvailableTools(ServerLevel level, ServerPlayer owner) {
+        // Convert gathered oak into the materials needed for real 3x3 tool recipes.
         if (countItem(owner, Items.OAK_LOG) > 0 && countItem(owner, Items.OAK_PLANKS) < 8) {
             if (consumeItems(owner, Items.OAK_LOG, 1)) {
                 owner.getInventory().add(new ItemStack(Items.OAK_PLANKS, 4));
@@ -416,36 +536,77 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
             }
         }
 
-        if (!hasTool(owner, Items.WOODEN_PICKAXE)
+        if (!hasCraftingTableAtHome(level)
+                && countItem(owner, Items.CRAFTING_TABLE) == 0
+                && hasTool(owner, Items.WOODEN_PICKAXE)
+                && countItem(owner, Items.OAK_PLANKS) >= 4
+                && consumeItems(owner, Items.OAK_PLANKS, 4)) {
+            owner.getInventory().add(new ItemStack(Items.CRAFTING_TABLE));
+            owner.sendSystemMessage(Component.literal("Я изготовил верстак для нашей базы."));
+        }
+
+        if (hasCraftingTableAtHome(level)
+                && !hasTool(owner, Items.WOODEN_PICKAXE)
                 && !hasTool(owner, Items.STONE_PICKAXE)
+                && !hasTool(owner, Items.IRON_PICKAXE)
                 && countItem(owner, Items.OAK_PLANKS) >= 3
                 && countItem(owner, Items.STICK) >= 2) {
             if (consumeItems(owner, Items.OAK_PLANKS, 3)
                     && consumeItems(owner, Items.STICK, 2)) {
                 equipMiningTool(owner, Items.WOODEN_PICKAXE);
-                owner.sendSystemMessage(Component.literal("Напарник скрафтил деревянную кирку."));
+                owner.sendSystemMessage(Component.literal("Я скрафтил деревянную кирку."));
             }
         }
 
-        if (!hasTool(owner, Items.STONE_PICKAXE)
+        if (hasCraftingTableAtHome(level)
+                && !hasTool(owner, Items.STONE_PICKAXE)
                 && hasTool(owner, Items.WOODEN_PICKAXE)
                 && countItem(owner, Items.COBBLESTONE) >= 3
                 && countItem(owner, Items.STICK) >= 2) {
             if (consumeItems(owner, Items.COBBLESTONE, 3)
                     && consumeItems(owner, Items.STICK, 2)) {
                 equipMiningTool(owner, Items.STONE_PICKAXE);
-                owner.sendSystemMessage(Component.literal("Напарник улучшил снаряжение до каменной кирки."));
+                owner.sendSystemMessage(Component.literal("Я улучшил кирку до каменной."));
             }
         }
 
-        // Bring a crafting table into the shared base inventory once the tools are ready.
-        if (countItem(owner, Items.CRAFTING_TABLE) == 0
-                && hasTool(owner, Items.WOODEN_PICKAXE)
-                && countItem(owner, Items.OAK_PLANKS) >= 4
-                && consumeItems(owner, Items.OAK_PLANKS, 4)) {
-            owner.getInventory().add(new ItemStack(Items.CRAFTING_TABLE));
-            owner.sendSystemMessage(Component.literal("Я сделал верстак — пригодится для нашей базы."));
+        if (hasTool(owner, Items.STONE_PICKAXE)
+                && !hasFurnaceAtHome(level)
+                && countItem(owner, Items.FURNACE) == 0
+                && countItem(owner, Items.COBBLESTONE) >= 8
+                && consumeItems(owner, Items.COBBLESTONE, 8)) {
+            owner.getInventory().add(new ItemStack(Items.FURNACE));
+            owner.sendSystemMessage(Component.literal("Я скрафтил печь для нашего лагеря."));
         }
+
+        if (hasCraftingTableAtHome(level)
+                && !hasTool(owner, Items.IRON_PICKAXE)
+                && countItem(owner, Items.IRON_INGOT) >= 3
+                && countItem(owner, Items.STICK) >= 2) {
+            if (consumeItems(owner, Items.IRON_INGOT, 3)
+                    && consumeItems(owner, Items.STICK, 2)) {
+                equipMiningTool(owner, Items.IRON_PICKAXE);
+                owner.sendSystemMessage(Component.literal("Я скрафтил железную кирку. Теперь можно копать глубже."));
+            }
+        }
+    }
+
+    private ItemStack takeItems(ServerPlayer owner, Item item, int amount) {
+        int remaining = Math.max(0, amount);
+        var inventory = owner.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize() && remaining > 0; slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (!stack.is(item)) {
+                continue;
+            }
+
+            int consumed = Math.min(remaining, stack.getCount());
+            stack.shrink(consumed);
+            remaining -= consumed;
+        }
+
+        int taken = amount - remaining;
+        return taken > 0 ? new ItemStack(item, taken) : ItemStack.EMPTY;
     }
 
     private int countItem(ServerPlayer owner, Item item) {
@@ -539,6 +700,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
         return switch (target) {
             case OAK_LOG -> state.is(Blocks.OAK_LOG);
             case STONE -> state.is(Blocks.STONE);
+            case COAL_ORE -> state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_COAL_ORE);
+            case IRON_ORE -> state.is(Blocks.IRON_ORE) || state.is(Blocks.DEEPSLATE_IRON_ORE);
             case NONE -> false;
         };
     }
@@ -561,6 +724,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                     boolean matches = switch (target) {
                         case OAK_LOG -> state.is(Blocks.OAK_LOG);
                         case STONE -> state.is(Blocks.STONE);
+                        case COAL_ORE -> state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_COAL_ORE);
+                        case IRON_ORE -> state.is(Blocks.IRON_ORE) || state.is(Blocks.DEEPSLATE_IRON_ORE);
                         case NONE -> false;
                     };
                     if (!matches || state.hasBlockEntity() || !state.getFluidState().isEmpty()) {
@@ -757,6 +922,13 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
             output.putString("pprere_owner", this.ownerUuid.toString());
         }
 
+        if (this.homePosition != null) {
+            output.putInt("pprere_home_x", this.homePosition.getX());
+            output.putInt("pprere_home_y", this.homePosition.getY());
+            output.putInt("pprere_home_z", this.homePosition.getZ());
+            output.putString("pprere_home_dimension", this.homeDimension);
+        }
+
         output.putInt("pprere_level", this.companionLevel);
         output.putInt("pprere_experience", this.companionExperience);
         output.putInt("pprere_kills", this.companionKills);
@@ -776,6 +948,14 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                 this.ownerUuid = null;
             }
         });
+
+        int homeX = input.getIntOr("pprere_home_x", Integer.MIN_VALUE);
+        int homeY = input.getIntOr("pprere_home_y", Integer.MIN_VALUE);
+        int homeZ = input.getIntOr("pprere_home_z", Integer.MIN_VALUE);
+        if (homeX != Integer.MIN_VALUE && homeY != Integer.MIN_VALUE && homeZ != Integer.MIN_VALUE) {
+            this.homePosition = new BlockPos(homeX, homeY, homeZ);
+            this.homeDimension = input.getString("pprere_home_dimension").orElse("");
+        }
 
         this.companionLevel = Math.max(1, Math.min(MAX_LEVEL, input.getIntOr("pprere_level", 1)));
         this.companionExperience = Math.max(0, input.getIntOr("pprere_experience", 0));
