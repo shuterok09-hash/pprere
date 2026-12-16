@@ -247,10 +247,9 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                         .whenStopping(entity -> entity.setAggressive(false)),
                 new ReactToUnreachableTarget<TeammateEntity>()
                         .timeBeforeReacting((entity, target) -> 60)
-                        .reaction((entity, isTowering) -> {
+                        .reaction(entity -> {
                             entity.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
                             entity.getBrain().eraseMemory(MemoryModuleType.ATTACK_TARGET);
-                            entity.setTarget(null);
                         })
                         .cooldownFor(entity -> 40)
         );
