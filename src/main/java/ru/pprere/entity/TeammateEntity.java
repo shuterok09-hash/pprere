@@ -4,13 +4,13 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.ai.behavior.BehaviorControl;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.monster.skeleton.Skeleton;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import net.tslat.smartbrainlib.api.SmartBrainOwner;
 import net.tslat.smartbrainlib.api.core.behaviour.base.FirstApplicableBehaviour;
-import net.tslat.smartbrainlib.api.core.behaviour.base.OneRandomBehaviour;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.attack.AnimatableMeleeAttack;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.look.LookAtTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.misc.AvoidSun;
@@ -18,7 +18,6 @@ import net.tslat.smartbrainlib.api.core.behaviour.custom.misc.Idle;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.move.EscapeSun;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.move.FollowOwner;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.move.MoveToWalkTarget;
-import net.tslat.smartbrainlib.api.core.behaviour.custom.path.SetRandomWalkTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.path.SetWalkTargetToAttackTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.target.InvalidateAttackTarget;
 import net.tslat.smartbrainlib.api.core.behaviour.custom.target.SetPlayerLookTarget;
@@ -65,6 +64,7 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
 
     public void setFollowing(boolean following) {
         this.following = following;
+        this.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
     }
 
     @Override
@@ -101,13 +101,8 @@ public final class TeammateEntity extends Skeleton implements SmartBrainOwner<Te
                         new SetPlayerLookTarget<>(),
                         new SetRandomLookTarget<>()
                 ),
-                new OneRandomBehaviour<TeammateEntity>(
-                        new SetRandomWalkTarget<TeammateEntity>()
-                                .speedModifier(1.0F)
-                                .startCondition(entity -> !entity.isFollowing()),
-                        new Idle<TeammateEntity>()
-                                .runFor(entity -> entity.getRandom().nextInt(15, 35))
-                )
+                new Idle<TeammateEntity>()
+                        .runFor(entity -> entity.getRandom().nextInt(15, 35))
         );
     }
 
